@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { pool } from "@/lib/db";
+import { callAgent, isAgentMode } from "@/lib/agent";
 
 const EMBEDDING_DIM = 512; // ingest.py, migration_003_pgvector.sql과 반드시 일치해야 함
 
@@ -97,51 +98,10 @@ function toPlainText(text: string): string {
 // ============================================================
 // 챗봇 모드 (CHAT_MODE 환경변수)
 //   agent : Python LangGraph Agent(/chat)에 위임. LLM이 도구를 골라 여러 번 호출 (기본값)
+//           상태 변경 요청이면 pending_action이 오고, 확인은 /api/chat/confirm으로 보냄
 //   rag   : 아래의 고정 RAG 워크플로 (벡터 검색 1회 → 답변). Workflow vs Agent 비교 데모용으로 유지
-// AGENT_URL: 컨테이너에선 http://agent:8000, 로컬 npm run dev에선 http://localhost:8000
+// Agent 호출 공용 코드는 src/lib/agent.ts
 // ============================================================
-type ChatMode = "agent" | "rag";
-function getChatMode(): ChatMode {
-  return process.env.CHAT_MODE === "rag" ? "rag" : "agent";
-}
-
-const AGENT_TIMEOUT_MS = 60_000; // 도구를 여러 번 호출하면 오래 걸릴 수 있음
-
-async function handleAgent(message: string, threadId?: string): Promise<NextResponse> {
-  const baseUrl = (process.env.AGENT_URL || "http://localhost:8000").replace(/\/+$/, "");
-  let res: Response;
-  try {
-    res = await fetch(`${baseUrl}/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, thread_id: threadId || null }),
-      signal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
-      cache: "no-store",
-    });
-  } catch (err) {
-    // 연결 거부·DNS 실패·타임아웃 → Agent가 꺼져 있어도 대시보드는 살아 있고 챗봇만 502
-    console.error("Agent 호출 실패:", err);
-    return NextResponse.json(
-      { error: "Agent 서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요." },
-      { status: 502 }
-    );
-  }
-
-  if (!res.ok) {
-    console.error(`Agent 응답 오류: ${res.status} ${await res.text().catch(() => "")}`);
-    const status = res.status >= 500 ? 502 : res.status;
-    return NextResponse.json({ error: "Agent가 답변을 생성하지 못했습니다." }, { status });
-  }
-
-  try {
-    const data = await res.json(); // {answer, thread_id, sources, tool_calls}
-    return NextResponse.json({ ...data, mode: "agent" });
-  } catch (err) {
-    console.error("Agent 응답 JSON 파싱 실패:", err);
-    return NextResponse.json({ error: "Agent 응답 형식이 올바르지 않습니다." }, { status: 502 });
-  }
-}
-
 async function handleRag(message: string): Promise<NextResponse> {
   try {
     const queryVector = await embedQuery(message);
@@ -209,5 +169,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "질문이 비어있습니다." }, { status: 400 });
   }
 
-  return getChatMode() === "agent" ? handleAgent(message, threadId) : handleRag(message);
+  return isAgentMode()
+    ? callAgent("/chat", { message, thread_id: threadId || null })
+    : handleRag(message);
 }

@@ -45,3 +45,35 @@ curl (로컬 dev :3001 → Agent :8000, 컨테이너 :3000 → agent:8000)
 - Voyage 무료 한도(3 RPM) 때문에 연속 테스트 시 429 발생 가능
 - 이미지 빌드 시 `docker-credential-desktop`이 응답 없이 멈춤(키체인 대기 추정) → 자격 증명 헬퍼 없는 임시 `DOCKER_CONFIG`로 빌드함
 - 브라우저 테스트 중 확장 연결이 끊긴 순간 요청 1건이 "요청 중 오류가 발생했습니다"로 표시됨. 서버 로그에는 해당 요청이 없어 클라이언트 측 중단으로 판단, 재시도는 정상
+
+---
+
+## 4단계: 상태 변경 확인 버튼 + 대시보드 변경 기록 (2026-12-06)
+
+Agent 쪽(도구·interrupt·/chat/confirm·기록 테이블)은 `../job_email_agent/docs/progress.md` 4단계 참고.
+
+### 설계 요약
+- `pending_action`이 오면 ChatBox가 "공고 #id 제목을 '관심'으로 바꿀까요? (현재 상태: 미검토) [확인] [취소]" 표시 (조사는 받침에 맞춰 선택)
+  - 대기 중에는 입력창·전송 비활성. 누른 뒤에는 버튼 자리에 "확인함/취소함"
+  - 승인되면 `onStatusChanged` → `page.tsx`가 공고 목록을 다시 불러옴
+- `POST /api/chat/confirm {thread_id, approved}` → Agent `/chat/confirm` 전달 (rag 모드면 400). 409는 Agent 메시지 그대로 전달
+- 대시보드 PATCH도 기록: 상태 UPDATE(FOR UPDATE로 이전 값 획득)와 `posting_status_log` INSERT(`changed_via='dashboard'`)를 한 트랜잭션으로. 값이 바뀐 경우만 기록
+
+### 변경 파일
+| 파일 | 내용 |
+|---|---|
+| `src/lib/agent.ts` (새 파일) | Agent 호출 공용 `callAgent()`, `isAgentMode()` (route.ts에서 이동) |
+| `src/app/api/chat/route.ts` | `callAgent("/chat")` 사용 |
+| `src/app/api/chat/confirm/route.ts` (새 파일) | 확인/취소 전달, 입력 검증 |
+| `src/app/api/postings/[id]/route.ts` | PATCH 트랜잭션 + 기록, 숫자 아닌 id → 404, 잘못된 JSON → 400 |
+| `src/lib/status.ts` (새 파일) | `STATUS_LABEL`·`STATUS_COLOR` (page.tsx에서 이동) |
+| `src/components/ChatBox.tsx` | 확인 버튼, 대기 중 입력 잠금, "상태 변경" 도구 라벨 |
+| `src/app/page.tsx` | `loadPostings`를 ChatBox에 전달해 승인 후 목록 갱신 |
+
+### 테스트 결과
+- `tsc --noEmit`, `eslint src` 통과
+- curl: PATCH 상태 변경 → 기록 1행(dashboard), 같은 값 PATCH → 기록 없음, `abc`·없는 id → 404, 잘못된 JSON → 400, confirm `approved:"yes"` → 400
+- 브라우저(컨테이너 :3000): 확인 버튼 표시 → 확인 → "확인함", 목록 배지 보류→관심 (새로고침 없이). 이어서 "거절로" → 취소 → "취소함", 배지 관심 유지
+
+### 참고
+- 화면이 다크 모드일 때 챗봇 말풍선 글자가 흐리게 보임 (기존부터 있던 색 문제, 이번 범위 밖)

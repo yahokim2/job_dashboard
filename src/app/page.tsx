@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import ChatBox from "@/components/ChatBox";
+import { STATUS_COLOR, STATUS_LABEL } from "@/lib/status";
 
 type Posting = {
   id: number;
@@ -19,30 +20,23 @@ type Posting = {
   received_at: string;
 };
 
-const STATUS_LABEL: Record<string, string> = {
-  new: "미검토",
-  interested: "관심",
-  hold: "보류",
-  rejected: "거절",
-};
-
-const STATUS_COLOR: Record<string, string> = {
-  new: "bg-gray-100 text-gray-700",
-  interested: "bg-green-100 text-green-700",
-  hold: "bg-yellow-100 text-yellow-700",
-  rejected: "bg-red-100 text-red-700",
-};
-
 export default function Home() {
   const [postings, setPostings] = useState<Posting[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    fetch("/api/postings")
-      .then((res) => res.json())
-      .then((data) => setPostings(data))
-      .finally(() => setLoading(false));
+  // 처음 열 때, 그리고 챗봇에서 상태 변경을 승인했을 때 목록을 다시 불러옴
+  const loadPostings = useCallback(async () => {
+    try {
+      const res = await fetch("/api/postings", { cache: "no-store" });
+      if (res.ok) setPostings(await res.json());
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadPostings();
+  }, [loadPostings]);
 
   async function updateStatus(id: number, status: string) {
     setPostings((prev) => prev.map((p) => (p.id === id ? { ...p, status } : p)));
@@ -67,7 +61,7 @@ export default function Home() {
     <main className="p-8 max-w-3xl mx-auto">
       <h1 className="text-2xl font-bold mb-6">구인 프로젝트 대시보드</h1>
 
-      <ChatBox />
+      <ChatBox onStatusChanged={loadPostings} />
 
       {loading ? (
         <p>불러오는 중...</p>
